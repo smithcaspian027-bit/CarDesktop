@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="desktop_bg">#FF0D0D12</color>
+    <color name="window_bg">#FF1A1A24</color>
+    <color name="window_border">#33FFFFFF</color>
+    <color name="dock_bg">#CC0A0A10</color>
+    <color name="accent">#FF4CAF50</color>
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#99FFFFFF</color>
+    <color name="divider">#22FFFFFF</color>
+    <color name="island_bg">#E61A1A24</color>
+</resources>

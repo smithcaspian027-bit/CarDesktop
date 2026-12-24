@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CarDesktop</string>
+    <string name="wallpaper_mode">壁纸模式</string>
+    <string name="all_apps">全部应用</string>
+</resources>
