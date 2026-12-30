@@ -236,7 +236,7 @@ public class OverlayService extends Service {
             ProcessBuilder pb=new ProcessBuilder(args);
             pb.redirectErrorStream(true);
             pb.redirectOutput(out);
-            Process proc=pb.start();
+            java.lang.Process proc=pb.start();
             boolean done=proc.waitFor(1800,TimeUnit.MILLISECONDS);
             if(!done){proc.destroyForcibly();smartPerfStatus="SP_daemon timeout";return "";}
             StringBuilder b=new StringBuilder();
