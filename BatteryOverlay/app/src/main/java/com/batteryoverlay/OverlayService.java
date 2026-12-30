@@ -54,8 +54,7 @@ public class OverlayService extends Service {
         log("sample cpu="+cpu+" mem="+mem+" current_uA="+current+" battery_status="+state+" fps=unavailable");
     }
     int cpu(){try{BufferedReader r=new BufferedReader(new FileReader("/proc/stat"));String s=r.readLine();r.close();String[] a=s.trim().split("\\s+");long total=0;for(int i=1;i<a.length;i++)total+=Long.parseLong(a[i]);long idle=Long.parseLong(a[4]);if(lastTotal<0){lastTotal=total;lastIdle=idle;return -1;}long dt=total-lastTotal,di=idle-lastIdle;lastTotal=total;lastIdle=idle;return dt>0?(int)(100*(dt-di)/dt):-1;}catch(Exception e){return -1;}}
-    void log(String s){String old=p.getString("logs","");String line=System.currentTimeMillis()+" "+s+"
-";String all=old+line;if(all.length()>12000)all=all.substring(all.length()-12000);p.edit().putString("logs",all).apply();}
+    void log(String s){String old=p.getString("logs","");String line=System.currentTimeMillis()+" "+s+"\\n";String all=old+line;if(all.length()>12000)all=all.substring(all.length()-12000);p.edit().putString("logs",all).apply();}
     @Override public int onStartCommand(Intent i,int f,int id){return START_STICKY;}
     @Override public void onDestroy(){h.removeCallbacksAndMessages(null);try{unregisterReceiver(receiver);}catch(Exception ignored){}if(overlay!=null)try{wm.removeView(overlay);}catch(Exception ignored){}super.onDestroy();}
     @Override public IBinder onBind(Intent i){return null;}
