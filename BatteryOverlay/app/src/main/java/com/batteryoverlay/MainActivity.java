@@ -23,11 +23,11 @@ public class MainActivity extends Activity {
         button("开启悬浮窗 / Start overlay",()->{if(!Settings.canDrawOverlays(this)){toast("请先授予悬浮窗权限");return;}startService(new Intent(this,OverlayService.class));toast("已请求启动悬浮窗");});
         button("关闭悬浮窗 / Stop overlay",()->stopService(new Intent(this,OverlayService.class)));
         button("锁定/解锁点击穿透 / Toggle click-through lock",()->{p.edit().putBoolean("locked",!p.getBoolean("locked",false)).apply();sendUpdate();});
-        button("复位位置 / Reset position",()->{p.edit().putInt("x",20).putInt("y",80).apply();sendUpdate();});
+        button("复位位置 / Reset position",()->{p.edit().putInt("x",50).putInt("y",50).apply();sendUpdate();});
         button("切换数据排列顺序 / Cycle data order",()->{p.edit().putInt("order",(p.getInt("order",0)+1)%24).apply();sendUpdate();});
         section("悬浮窗外观 / Appearance");
-        seek("大小 / Size","size",50,150,100,"%"); seek("透明度 / Opacity","alpha",20,100,95,"%");
-        seek("X 轴 / X position","x",0,100,20,"%"); seek("Y 轴 / Y position","y",0,100,80,"%");
+        seek("大小 / Size","size",30,150,100,"%"); seek("透明度 / Opacity","alpha",20,100,95,"%");
+        seek("X 轴 / X position（0=超出左侧，100=超出右侧）","x",0,100,50,"%"); seek("Y 轴 / Y position（0=超出顶部，100=超出底部）","y",0,100,50,"%");
         section("底色 / Background");
         String[] names={"深灰 / Dark","黑色 / Black","蓝色 / Blue","绿色 / Green","紫色 / Purple","自定义 / Custom HSV"};
         int[] colors={0xff20242b,Color.BLACK,0xff173b66,0xff174b38,0xff49305e,0xff20242b};
@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
         button("查看并复制日志 / View & copy logs",()->{String saved=p.getString("logs","");final String logText=saved.isEmpty()?"暂无日志 / No logs yet":saved;new AlertDialog.Builder(this).setTitle("运行日志 / Logs").setMessage(logText).setPositiveButton("复制 / Copy",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BatteryOverlay logs",logText));toast("已复制");}).setNegativeButton("关闭",null).show();});
         button("刷新日志 / Refresh logs",()->{status.setText("悬浮权限："+(Settings.canDrawOverlays(this)?"已授权":"未授权")+" · 日志已刷新");});
         button("清空日志 / Clear logs",()->p.edit().putString("logs","").apply());
-        root.addView(text("说明：FPS 当前显示 --。电流正负按充电状态归一化；需在目标设备验证。/ FPS is unavailable in this build; current polarity is normalized using charge status and must be verified."));
+        root.addView(text("说明：FPS 需要系统帧时间权限；本版本不会用屏幕刷新率冒充 FPS。CPU/电流会尝试多种读取路径，具体结果请查看日志。/ FPS requires a permitted system frame-timing source; display refresh rate is not reported as FPS."));
         setContentView(sc);
     }
     void section(String s){TextView t=text(s);t.setTextSize(18);t.setBackgroundColor(0xffeeeeee);root.addView(t);}
