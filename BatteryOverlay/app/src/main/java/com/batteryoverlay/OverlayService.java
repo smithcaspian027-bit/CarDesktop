@@ -200,75 +200,116 @@ public class OverlayService extends Service {
         }catch(Exception e){return Long.MIN_VALUE;}
     }
 
-    long readCurrentMicroamps(BatteryManager bm){
-        int apiValue=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-        // Android documents MIN_VALUE as unsupported; zero is a valid reading.
-        if(apiValue!=Integer.MIN_VALUE){currentSource="BatteryManager.CURRENT_NOW";return apiValue;}
-        int average=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
-        if(average!=Integer.MIN_VALUE){currentSource="BatteryManager.CURRENT_AVERAGE";return average;}
-        String[] candidates={
-            "/sys/class/power_supply/battery/current_now",
-            "/sys/class/power_supply/Battery/current_now",
-            "/sys/class/power_supply/bms/current_now",
-            "/sys/class/power_supply/battery/current_avg",
-            "/sys/class/power_supply/Battery/current_avg"
-        };
-        for(String path:candidates){long v=readLongFile(path);if(v!=Long.MIN_VALUE){currentSource=path;return v;}}
-        File[] supplies=new File("/sys/class/power_supply").listFiles();
-        if(supplies!=null)for(File supply:supplies){
-            String n=supply.getName().toLowerCase();
-            if(n.contains("battery")||n.equals("bms")||n.contains("fuel")){
-                for(String file:new String[]{"current_now","current_avg"}){
-                    String path=new File(supply,file).getAbsolutePath();
-                    long v=readLongFile(path);
-                    if(v!=Long.MIN_VALUE){currentSource=path;return v;}
+    // Returns mA. Some Android-compatible OEM layers expose CURRENT_NOW in mA,
+    // while AOSP specifies microamps. Follow the adaptive unit detection used
+    // by established battery-monitor apps instead of blindly dividing by 1000.
+    long normalizeCurrentToMa(long raw){
+        if(raw==Long.MIN_VALUE)return Long.MIN_VALUE;
+        return Math.abs(raw)>=20000L?raw/1000L:raw;
+    }
+
+    long readUeventCurrent(File file){
+        try(BufferedReader r=new BufferedReader(new FileReader(file))){
+            String line;
+            while((line=r.readLine())!=null){
+                if(line.startsWith("POWER_SUPPLY_CURRENT_NOW=")||line.startsWith("POWER_SUPPLY_CURRENT_AVG=")){
+                    String value=line.substring(line.indexOf('=')+1).trim();
+                    return Long.parseLong(value);
                 }
             }
-        }
-        currentSource="unavailable (API unsupported or sysfs denied/missing)";
+        }catch(Exception ignored){}
         return Long.MIN_VALUE;
     }
 
-    String runSmartPerf(String... args){
+    long readCurrentMilliAmps(BatteryManager bm){
+        int apiValue=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        if(apiValue!=Integer.MIN_VALUE){
+            currentSource="BatteryManager.CURRENT_NOW raw="+apiValue;
+            return normalizeCurrentToMa(apiValue);
+        }
+        int average=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
+        if(average!=Integer.MIN_VALUE){
+            currentSource="BatteryManager.CURRENT_AVERAGE raw="+average;
+            return normalizeCurrentToMa(average);
+        }
+        File root=new File("/sys/class/power_supply");
+        File[] supplies=root.listFiles();
+        if(supplies!=null){
+            for(File supply:supplies){
+                String n=supply.getName().toLowerCase();
+                if(n.contains("battery")||n.equals("bms")||n.contains("fuel")){
+                    for(String node:new String[]{"current_now","current_avg"}){
+                        File f=new File(supply,node);
+                        long v=readLongFile(f.getAbsolutePath());
+                        if(v!=Long.MIN_VALUE){currentSource=f.getAbsolutePath()+" raw="+v;return normalizeCurrentToMa(v);}
+                    }
+                    File uevent=new File(supply,"uevent");
+                    long v=readUeventCurrent(uevent);
+                    if(v!=Long.MIN_VALUE){currentSource=uevent.getAbsolutePath()+" raw="+v;return normalizeCurrentToMa(v);}
+                }
+            }
+        }
+        // Huawei and other OEM kernels sometimes expose the current only in uevent.
+        for(String path:new String[]{
+            "/sys/class/power_supply/Battery/uevent",
+            "/sys/class/power_supply/battery/uevent",
+            "/sys/class/power_supply/bms/uevent"
+        }){
+            long v=readUeventCurrent(new File(path));
+            if(v!=Long.MIN_VALUE){currentSource=path+" raw="+v;return normalizeCurrentToMa(v);}
+        }
+        currentSource="unavailable (BatteryManager unsupported; power_supply nodes denied or absent)";
+        return Long.MIN_VALUE;
+    }
+
+    String runSmartPerf(String command){
         File out=null;
         try{
             out=File.createTempFile("spmon",".txt",getCacheDir());
-            ProcessBuilder pb=new ProcessBuilder(args);
+            // Resolve SP_daemon through the device shell PATH. A direct
+            // ProcessBuilder("SP_daemon", ...) bypasses shell command lookup.
+            ProcessBuilder pb=new ProcessBuilder("/system/bin/sh","-c",command);
             pb.redirectErrorStream(true);
             pb.redirectOutput(out);
             java.lang.Process proc=pb.start();
-            boolean done=proc.waitFor(1800,TimeUnit.MILLISECONDS);
-            if(!done){proc.destroyForcibly();smartPerfStatus="SP_daemon timeout";return "";}
+            boolean done=proc.waitFor(3500,TimeUnit.MILLISECONDS);
+            if(!done){proc.destroyForcibly();smartPerfStatus="SP_daemon timeout: "+command;return "";}
             StringBuilder b=new StringBuilder();
             try(BufferedReader r=new BufferedReader(new FileReader(out))){
                 String line;while((line=r.readLine())!=null&&b.length()<12000)b.append(line).append('\n');
             }
             String result=b.toString();
-            if(result.trim().isEmpty())smartPerfStatus="SP_daemon returned no output (exit "+proc.exitValue()+")";
-            else smartPerfStatus="SP_daemon output received";
+            if(result.trim().isEmpty())smartPerfStatus="SP_daemon empty output (exit "+proc.exitValue()+")";
+            else smartPerfStatus="SP_daemon shell output received (exit "+proc.exitValue()+")";
             return result;
         }catch(Exception e){
-            smartPerfStatus="SP_daemon unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage();
+            smartPerfStatus="SP_daemon shell unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage();
             return "";
         }finally{if(out!=null)try{out.delete();}catch(Exception ignored){}}
     }
 
     void sampleSmartPerf(){
         long now=SystemClock.elapsedRealtime();
-        if(now-lastSmartPerfAttempt<Math.max(2500,interval()*2)||!perfBusy.compareAndSet(false,true))return;
+        if(now-lastSmartPerfAttempt<Math.max(3000,interval()*2)||!perfBusy.compareAndSet(false,true))return;
         lastSmartPerfAttempt=now;
         perfExecutor.execute(()->{
             try{
-                String currentOut=runSmartPerf("SP_daemon","-N","1","-p");
+                // Current is a device-wide power metric. FPS uses Huawei's
+                // current-page profiler mode, not the Android package name
+                // passed to the app-specific -PKG/-f interface.
+                String currentOut=runSmartPerf("SP_daemon -N 1 -p");
                 Matcher cm=Pattern.compile("currentNow\\s*[:=]\\s*(-?\\d+)",Pattern.CASE_INSENSITIVE).matcher(currentOut);
                 if(cm.find()){
-                    long ma=Long.parseLong(cm.group(1));
+                    long raw=Long.parseLong(cm.group(1));
+                    long ma=normalizeCurrentToMa(raw);
                     smartCurrentText=(ma>0?"+":"")+ma;
-                    currentSource="SmartPerf SP_daemon";
+                    currentSource="SmartPerf currentNow raw="+raw;
                 }
-                String fpsOut=runSmartPerf("SP_daemon","-N","1","-PKG",getPackageName(),"-f");
-                Matcher fm=Pattern.compile("(?:^|\\s)fps\\s*[:=]\\s*(\\d+(?:\\.\\d+)?)",Pattern.CASE_INSENSITIVE|Pattern.MULTILINE).matcher(fpsOut);
-                if(fm.find())smartFpsText=fm.group(1);
+                String fpsOut=runSmartPerf("SP_daemon -profilerfps 2");
+                Matcher fm=Pattern.compile("fps\\s*[:=]\\s*(\\d+(?:\\.\\d+)?)",Pattern.CASE_INSENSITIVE).matcher(fpsOut);
+                String lastFps=null;
+                while(fm.find())lastFps=fm.group(1);
+                if(lastFps!=null)smartFpsText=lastFps;
                 if(smartCurrentText.equals("--")&&smartFpsText.equals("--"))
                     log("SmartPerf probe: "+smartPerfStatus+"; current output="+currentOut+"; fps output="+fpsOut);
                 else log("SmartPerf data: current="+smartCurrentText+" mA; fps="+smartFpsText);
@@ -285,14 +326,12 @@ public class OverlayService extends Service {
         long total=mi.totalMem,used=total-mi.availMem;
         int mem=total>0?(int)(used*100/total):0;
         BatteryManager bm=(BatteryManager)getSystemService(BATTERY_SERVICE);
-        long current=readCurrentMicroamps(bm);
+        long current=readCurrentMilliAmps(bm);
         Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         int state=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1);
         String currentText="--";
         if(current!=Long.MIN_VALUE){
-            // BatteryManager defines positive as charging and negative as discharging.
-            long magnitude=Math.abs(current)/1000L;
-            currentText=(current>0?"+":current<0?"-":"")+magnitude;
+            currentText=(current>0?"+":current<0?"-":"")+Math.abs(current);
         }
         cells[0].setText("CPU "+(cpu<0?"--":cpu+"%"));
         cells[1].setText("RAM "+mem+"%");
