@@ -2,9 +2,10 @@ name: Build BatteryOverlay APK / 构建电流悬浮窗 APK
 on:
   workflow_dispatch:
   push:
+    branches: [ battery-overlay ]
     paths:
       - 'BatteryOverlay/**'
-      - '.github/workflows/build-batteryoverlay.yml'
+      - '.github/workflows/build-apk.yml'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,8 +20,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Setup Gradle / 配置 Gradle
+      - name: Set up Gradle 8.9 / 安装 Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - name: Build debug APK / 编译 APK
         run: gradle assembleDebug
       - name: Upload APK artifact / 上传 APK
