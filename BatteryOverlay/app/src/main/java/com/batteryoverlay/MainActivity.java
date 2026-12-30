@@ -55,18 +55,58 @@ public class MainActivity extends Activity {
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         final int extent=horizontal?dm.widthPixels:dm.heightPixels;
         final int min=-extent,max=extent;
-        int value=p.getInt(key,0);
+        String oldKey=horizontal?"x":"y";
+        int fallback=Math.round((p.getInt(oldKey,50)/100f-0.5f)*extent);
+        int value=p.getInt(key,fallback);
         TextView t=text(label+"："+value+" px");root.addView(t);
         SeekBar bar=new SeekBar(this);bar.setMax(max-min);
         bar.setProgress(Math.max(0,Math.min(max-min,value-min)));root.addView(bar);
+        LinearLayout precise=new LinearLayout(this);
+        precise.setOrientation(LinearLayout.HORIZONTAL);
+        EditText entry=new EditText(this);
+        entry.setSingleLine(true);
+        entry.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        entry.setText(String.valueOf(value));
+        entry.setSelectAllOnFocus(true);
+        precise.addView(entry,new LinearLayout.LayoutParams(0,-2,1));
+        Button minus10=new Button(this);minus10.setText("-10");
+        Button minus1=new Button(this);minus1.setText("-1");
+        Button plus1=new Button(this);plus1.setText("+1");
+        Button plus10=new Button(this);plus10.setText("+10");
+        precise.addView(minus10);precise.addView(minus1);precise.addView(plus1);precise.addView(plus10);
+        root.addView(precise);
+        final int[] current={value};
+        Runnable save=()->{
+            try{
+                int px=Integer.parseInt(entry.getText().toString().trim());
+                current[0]=Math.max(min,Math.min(max,px));
+                p.edit().putInt(key,current[0]).apply();
+                t.setText(label+"："+current[0]+" px");
+                bar.setProgress(current[0]-min);
+                if(!entry.getText().toString().equals(String.valueOf(current[0])))entry.setText(String.valueOf(current[0]));
+                sendUpdate();
+            }catch(Exception ignored){}
+        };
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar b,int n,boolean user){
-                int px=n+min;t.setText(label+"："+px+" px");
-                if(user){p.edit().putInt(key,px).apply();sendUpdate();}
+                if(user){current[0]=n+min;entry.setText(String.valueOf(current[0]));t.setText(label+"："+current[0]+" px");p.edit().putInt(key,current[0]).apply();sendUpdate();}
             }
             public void onStartTrackingTouch(SeekBar b){}
             public void onStopTrackingTouch(SeekBar b){}
         });
+        entry.setOnEditorActionListener((v,action,event)->{save.run();entry.clearFocus();return true;});
+        entry.setOnFocusChangeListener((v,focused)->{if(!focused)save.run();});
+        View.OnClickListener adjust=v->{
+            int delta=v==minus10?-10:v==minus1?-1:v==plus1?1:10;
+            current[0]=Math.max(min,Math.min(max,current[0]+delta));
+            entry.setText(String.valueOf(current[0]));
+            t.setText(label+"："+current[0]+" px");
+            p.edit().putInt(key,current[0]).apply();
+            bar.setProgress(current[0]-min);
+            sendUpdate();
+        };
+        minus10.setOnClickListener(adjust);minus1.setOnClickListener(adjust);
+        plus1.setOnClickListener(adjust);plus10.setOnClickListener(adjust);
     }
     void sendUpdate(){sendBroadcast(new Intent("com.batteryoverlay.UPDATE"));}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
