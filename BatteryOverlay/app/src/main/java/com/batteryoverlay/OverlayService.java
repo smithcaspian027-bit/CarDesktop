@@ -14,7 +14,7 @@ public class OverlayService extends Service {
     android.content.SharedPreferences p; long lastTotal=-1,lastIdle=-1; BroadcastReceiver receiver;
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
     @Override public void onCreate(){super.onCreate();p=getSharedPreferences("overlay",0);wm=(WindowManager)getSystemService(WINDOW_SERVICE);createNotification();createOverlay();
-        receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){apply();}};registerReceiver(receiver,new IntentFilter("com.batteryoverlay.UPDATE"));
+        receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){apply();}};\n        IntentFilter updateFilter=new IntentFilter("com.batteryoverlay.UPDATE");\n        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,updateFilter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,updateFilter);
         tick=new Runnable(){public void run(){updateData();apply();h.postDelayed(this,interval());}};h.post(tick);}
     int interval(){int[] ms={500,750,1000,1500,2000,3000,4000,5000};return ms[Math.max(0,Math.min(7,p.getInt("refresh",2)))];}
     void createNotification(){
