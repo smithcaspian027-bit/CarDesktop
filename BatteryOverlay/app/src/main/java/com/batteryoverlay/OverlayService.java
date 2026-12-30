@@ -19,6 +19,7 @@ public class OverlayService extends Service {
     android.content.SharedPreferences p;
     long lastTotal=-1,lastIdle=-1,lastDiagnostic=0;
     BroadcastReceiver receiver;
+
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
 
     @Override public void onCreate(){
@@ -46,19 +47,22 @@ public class OverlayService extends Service {
     }
 
     void createOverlay(){
+        // The WindowManager window itself is the floating overlay. There is no
+        // enclosing panel/frame: each metric is an independent compact chip.
         overlay=new LinearLayout(this);
         overlay.setOrientation(LinearLayout.HORIZONTAL);
         overlay.setGravity(Gravity.CENTER_VERTICAL);
-        // Keep the background tightly fitted to the text; avoid the large empty bands.
-        overlay.setPadding(dp(2),dp(1),dp(2),dp(1));
+        overlay.setPadding(0,0,0,0);
+        overlay.setClipChildren(false);
+        overlay.setClipToPadding(false);
         cells=new TextView[4];
         String[] labels={"CPU --","RAM --","电流 -- mA","FPS --"};
         for(int i=0;i<4;i++){
             TextView t=new TextView(this);
-            t.setText(labels[i]);t.setTextColor(Color.WHITE);t.setTextSize(12);
+            t.setText(labels[i]);t.setTextColor(Color.WHITE);t.setTextSize(12f);
             t.setIncludeFontPadding(false);
-            t.setGravity(Gravity.CENTER_VERTICAL);
-            t.setPadding(dp(2),0,dp(2),0);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(3),dp(2),dp(3),dp(2));
             cells[i]=t;
         }
         rebuildOrder();
@@ -79,40 +83,56 @@ public class OverlayService extends Service {
 
     int[] realScreenSize(){
         DisplayMetrics dm=new DisplayMetrics();
-        // Real metrics include the status/navigation-bar areas, unlike app content metrics.
         wm.getDefaultDisplay().getRealMetrics(dm);
         return new int[]{dm.widthPixels,dm.heightPixels};
     }
 
-    void apply(){
-        if(overlay==null||overlay.getLayoutParams()==null)return;
+    int selectedColor(){
         int preset=p.getInt("preset",0),color=p.getInt("color",0xff20242b);
         if(preset==5){
             float hue=p.getInt("hue",210),sat=p.getInt("sat",20)/100f,val=p.getInt("val",15)/100f;
             color=Color.HSVToColor(new float[]{hue,sat,val});
         }
-        GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(dp(5));
-        overlay.setBackground(bg);
-        overlay.setAlpha(p.getInt("alpha",95)/100f);
+        return color;
+    }
 
-        float scale=Math.max(0.3f,Math.min(1.5f,p.getInt("size",100)/100f));
-        // Compensate text size for the view transform so the text remains legible
-        // when the user shrinks the background container.
-        for(TextView cell:cells)cell.setTextSize(12f/scale);
-        overlay.setScaleX(scale);overlay.setScaleY(scale);
-        overlay.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+    void apply(){
+        if(overlay==null||overlay.getLayoutParams()==null)return;
+        float size=Math.max(0.3f,Math.min(1.5f,p.getInt("size",100)/100f));
+        int color=selectedColor();
+        int alpha=Math.max(20,Math.min(100,p.getInt("alpha",95)));
+        for(TextView cell:cells){
+            // Change real text/padding dimensions. Do not use View scaleX/scaleY:
+            // transforms leave the WindowManager's measured bounds unchanged and
+            // cause the size slider to behave backwards and the position to drift.
+            cell.setTextSize(12f*size);
+            int horizontal=Math.max(1,Math.round(3f*size));
+            int vertical=Math.max(1,Math.round(2f*size));
+            cell.setPadding(dp(horizontal),dp(vertical),dp(horizontal),dp(vertical));
+            GradientDrawable chip=new GradientDrawable();
+            chip.setColor(color);
+            chip.setCornerRadius(dp(4f*size));
+            cell.setBackground(chip);
+            cell.setAlpha(alpha/100f);
+            LinearLayout.LayoutParams child=(LinearLayout.LayoutParams)cell.getLayoutParams();
+            if(child!=null){child.leftMargin=dp(size);child.rightMargin=dp(size);cell.setLayoutParams(child);}
+        }
+
+        // Measure the actual, untransformed window after applying the selected size.
+        overlay.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
         int[] screen=realScreenSize();
-        int viewW=Math.max(1,Math.round(overlay.getMeasuredWidth()*scale));
-        int viewH=Math.max(1,Math.round(overlay.getMeasuredHeight()*scale));
-
-        // Slider endpoints intentionally extend one complete overlay-size beyond
-        // each display edge: 0 = fully beyond left/top, 100 = fully beyond right/bottom.
+        int viewW=Math.max(1,overlay.getMeasuredWidth());
+        int viewH=Math.max(1,overlay.getMeasuredHeight());
         int px=Math.max(0,Math.min(100,p.getInt("x",50)));
         int py=Math.max(0,Math.min(100,p.getInt("y",50)));
+        // 0 = fully beyond left/top; 50 = centered; 100 = fully beyond right/bottom.
         int x=Math.round((screen[0]+viewW)*px/100f)-viewW;
         int y=Math.round((screen[1]+viewH)*py/100f)-viewH;
 
         WindowManager.LayoutParams lp=(WindowManager.LayoutParams)overlay.getLayoutParams();
+        lp.width=WindowManager.LayoutParams.WRAP_CONTENT;
+        lp.height=WindowManager.LayoutParams.WRAP_CONTENT;
         lp.x=x;lp.y=y;
         lp.flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if(p.getBoolean("locked",false))lp.flags|=WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -125,8 +145,9 @@ public class OverlayService extends Service {
         int[] order=orders[Math.max(0,Math.min(23,p.getInt("order",0)))];
         overlay.removeAllViews();
         for(int i=0;i<4;i++){
-            overlay.addView(cells[order[i]]);
-            if(i<3){View sep=new View(this);sep.setBackgroundColor(0xff777777);overlay.addView(sep,new LinearLayout.LayoutParams(dp(1),dp(14)));}
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
+            lp.leftMargin=dp(1);lp.rightMargin=dp(1);
+            overlay.addView(cells[order[i]],lp);
         }
     }
 
@@ -160,19 +181,13 @@ public class OverlayService extends Service {
             "/sys/class/power_supply/battery/current_avg",
             "/sys/class/power_supply/Battery/current_avg"
         };
-        for(String path:candidates){
-            long v=readLongFile(path);
-            if(v!=Long.MIN_VALUE && v!=0)return v;
-        }
-        File dir=new File("/sys/class/power_supply");
-        File[] supplies=dir.listFiles();
+        for(String path:candidates){long v=readLongFile(path);if(v!=Long.MIN_VALUE&&v!=0)return v;}
+        File[] supplies=new File("/sys/class/power_supply").listFiles();
         if(supplies!=null)for(File supply:supplies){
             String n=supply.getName().toLowerCase();
-            if(n.contains("battery")||n.equals("bms")){
-                for(String file:new String[]{"current_now","current_avg"}){
-                    long v=readLongFile(new File(supply,file).getAbsolutePath());
-                    if(v!=Long.MIN_VALUE && v!=0)return v;
-                }
+            if(n.contains("battery")||n.equals("bms"))for(String file:new String[]{"current_now","current_avg"}){
+                long v=readLongFile(new File(supply,file).getAbsolutePath());
+                if(v!=Long.MIN_VALUE&&v!=0)return v;
             }
         }
         return apiValue==0?0:Long.MIN_VALUE;
@@ -197,8 +212,6 @@ public class OverlayService extends Service {
         cells[0].setText("CPU "+(cpu<0?"--":cpu+"%"));
         cells[1].setText("RAM "+mem+"%");
         cells[2].setText("电流 "+currentText+" mA");
-        // A third-party app cannot label display refresh rate as real application FPS.
-        // Keep unavailable explicit until a permitted SurfaceFlinger frame source exists.
         cells[3].setText("FPS --");
         long now=System.currentTimeMillis();
         if(now-lastDiagnostic>10000){
@@ -209,8 +222,8 @@ public class OverlayService extends Service {
 
     void log(String s){
         String old=p.getString("logs","");
-        String line=System.currentTimeMillis()+" "+s+"\n";
-        String all=old+line;if(all.length()>12000)all=all.substring(all.length()-12000);
+        String all=old+System.currentTimeMillis()+" "+s+"\\n";
+        if(all.length()>12000)all=all.substring(all.length()-12000);
         p.edit().putString("logs",all).apply();
     }
 
