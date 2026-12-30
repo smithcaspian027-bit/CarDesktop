@@ -10,7 +10,7 @@ import android.widget.*;
 import java.io.*;
 
 public class OverlayService extends Service {
-    WindowManager wm; View overlay; TextView[] cells; Handler h=new Handler(Looper.getMainLooper()); Runnable tick;
+    WindowManager wm; LinearLayout overlay; TextView[] cells; Handler h=new Handler(Looper.getMainLooper()); Runnable tick;
     android.content.SharedPreferences p; long lastTotal=-1,lastIdle=-1; BroadcastReceiver receiver;
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
     @Override public void onCreate(){super.onCreate();p=getSharedPreferences("overlay",0);wm=(WindowManager)getSystemService(WINDOW_SERVICE);createNotification();createOverlay();
