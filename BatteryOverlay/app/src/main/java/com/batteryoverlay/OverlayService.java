@@ -14,7 +14,9 @@ public class OverlayService extends Service {
     android.content.SharedPreferences p; long lastTotal=-1,lastIdle=-1; BroadcastReceiver receiver;
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
     @Override public void onCreate(){super.onCreate();p=getSharedPreferences("overlay",0);wm=(WindowManager)getSystemService(WINDOW_SERVICE);createNotification();createOverlay();
-        receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){apply();}};\n        IntentFilter updateFilter=new IntentFilter("com.batteryoverlay.UPDATE");\n        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,updateFilter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,updateFilter);
+        receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){apply();}};
+        IntentFilter updateFilter=new IntentFilter("com.batteryoverlay.UPDATE");
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,updateFilter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,updateFilter);
         tick=new Runnable(){public void run(){updateData();apply();h.postDelayed(this,interval());}};h.post(tick);}
     int interval(){int[] ms={500,750,1000,1500,2000,3000,4000,5000};return ms[Math.max(0,Math.min(7,p.getInt("refresh",2)))];}
     void createNotification(){
@@ -52,7 +54,8 @@ public class OverlayService extends Service {
         log("sample cpu="+cpu+" mem="+mem+" current_uA="+current+" battery_status="+state+" fps=unavailable");
     }
     int cpu(){try{BufferedReader r=new BufferedReader(new FileReader("/proc/stat"));String s=r.readLine();r.close();String[] a=s.trim().split("\\s+");long total=0;for(int i=1;i<a.length;i++)total+=Long.parseLong(a[i]);long idle=Long.parseLong(a[4]);if(lastTotal<0){lastTotal=total;lastIdle=idle;return -1;}long dt=total-lastTotal,di=idle-lastIdle;lastTotal=total;lastIdle=idle;return dt>0?(int)(100*(dt-di)/dt):-1;}catch(Exception e){return -1;}}
-    void log(String s){String old=p.getString("logs","");String line=System.currentTimeMillis()+" "+s+"\n";String all=old+line;if(all.length()>12000)all=all.substring(all.length()-12000);p.edit().putString("logs",all).apply();}
+    void log(String s){String old=p.getString("logs","");String line=System.currentTimeMillis()+" "+s+"
+";String all=old+line;if(all.length()>12000)all=all.substring(all.length()-12000);p.edit().putString("logs",all).apply();}
     @Override public int onStartCommand(Intent i,int f,int id){return START_STICKY;}
     @Override public void onDestroy(){h.removeCallbacksAndMessages(null);try{unregisterReceiver(receiver);}catch(Exception ignored){}if(overlay!=null)try{wm.removeView(overlay);}catch(Exception ignored){}super.onDestroy();}
     @Override public IBinder onBind(Intent i){return null;}
