@@ -262,42 +262,53 @@ public class OverlayService extends Service {
         return Long.MIN_VALUE;
     }
 
-    String runSmartPerf(String command){
+    String runSmartPerf(String arguments,long timeoutMs){
         File out=null;
         try{
             out=File.createTempFile("spmon",".txt",getCacheDir());
-            // Resolve SP_daemon through the device shell PATH. A direct
-            // ProcessBuilder("SP_daemon", ...) bypasses shell command lookup.
-            ProcessBuilder pb=new ProcessBuilder("/system/bin/sh","-c",command);
+            // Probe app PATH and common system locations. This does not elevate
+            // the APK UID; it only detects whether the ROM exposes SmartPerf.
+            String script="if command -v SP_daemon >/dev/null 2>&1; then exec SP_daemon "+arguments+"; fi; "+
+                "for p in /system/bin/SP_daemon /system_ext/bin/SP_daemon /vendor/bin/SP_daemon /bin/SP_daemon; do "+
+                "if [ -x \"$p\" ]; then exec \"$p\" "+arguments+"; fi; done; "+
+                "echo 'SP_daemon executable is not visible to this app UID'; exit 127";
+            ProcessBuilder pb=new ProcessBuilder("/system/bin/sh","-c",script);
             pb.redirectErrorStream(true);
             pb.redirectOutput(out);
             java.lang.Process proc=pb.start();
-            boolean done=proc.waitFor(3500,TimeUnit.MILLISECONDS);
-            if(!done){proc.destroyForcibly();smartPerfStatus="SP_daemon timeout: "+command;return "";}
+            boolean done=proc.waitFor(timeoutMs,TimeUnit.MILLISECONDS);
+            if(!done){proc.destroyForcibly();smartPerfStatus="SmartPerf timeout: "+arguments;return "";}
             StringBuilder b=new StringBuilder();
             try(BufferedReader r=new BufferedReader(new FileReader(out))){
                 String line;while((line=r.readLine())!=null&&b.length()<12000)b.append(line).append('\n');
             }
             String result=b.toString();
-            if(result.trim().isEmpty())smartPerfStatus="SP_daemon empty output (exit "+proc.exitValue()+")";
-            else smartPerfStatus="SP_daemon shell output received (exit "+proc.exitValue()+")";
+            smartPerfStatus="SmartPerf exit "+proc.exitValue()+": "+(result.trim().isEmpty()?"empty output":result.trim().replace('\n',' '));
+            if(smartPerfStatus.length()>700)smartPerfStatus=smartPerfStatus.substring(0,700);
             return result;
         }catch(Exception e){
-            smartPerfStatus="SP_daemon shell unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage();
+            smartPerfStatus="SmartPerf launch failed: "+e.getClass().getSimpleName()+": "+e.getMessage();
             return "";
         }finally{if(out!=null)try{out.delete();}catch(Exception ignored){}}
     }
 
+    String parseFps(String output){
+        Matcher fm=Pattern.compile("(?:^|\\s)fps\\s*[:=]\\s*(\\d+(?:\\.\\d+)?)",Pattern.CASE_INSENSITIVE|Pattern.MULTILINE).matcher(output==null?"":output);
+        String last=null;
+        while(fm.find())last=fm.group(1);
+        return last;
+    }
+
     void sampleSmartPerf(){
         long now=SystemClock.elapsedRealtime();
-        if(now-lastSmartPerfAttempt<Math.max(3000,interval()*2)||!perfBusy.compareAndSet(false,true))return;
+        if(now-lastSmartPerfAttempt<Math.max(8000,interval()*2)||!perfBusy.compareAndSet(false,true))return;
         lastSmartPerfAttempt=now;
         perfExecutor.execute(()->{
             try{
                 // Current is a device-wide power metric. FPS uses Huawei's
                 // current-page profiler mode, not the Android package name
                 // passed to the app-specific -PKG/-f interface.
-                String currentOut=runSmartPerf("SP_daemon -N 1 -p");
+                String currentOut=runSmartPerf("-N 1 -p",5000);
                 Matcher cm=Pattern.compile("currentNow\\s*[:=]\\s*(-?\\d+)",Pattern.CASE_INSENSITIVE).matcher(currentOut);
                 if(cm.find()){
                     long raw=Long.parseLong(cm.group(1));
@@ -305,14 +316,19 @@ public class OverlayService extends Service {
                     smartCurrentText=(ma>0?"+":"")+ma;
                     currentSource="SmartPerf currentNow raw="+raw;
                 }
-                String fpsOut=runSmartPerf("SP_daemon -profilerfps 2");
-                Matcher fm=Pattern.compile("fps\\s*[:=]\\s*(\\d+(?:\\.\\d+)?)",Pattern.CASE_INSENSITIVE).matcher(fpsOut);
-                String lastFps=null;
-                while(fm.find())lastFps=fm.group(1);
+                // Try both documented HarmonyOS FPS collectors.
+                String fpsOut=runSmartPerf("-profilerfps 3",5500);
+                String lastFps=parseFps(fpsOut);
+                if(lastFps==null){
+                    String alternateOut=runSmartPerf("-ohtestfps 3",5500);
+                    String alternateFps=parseFps(alternateOut);
+                    if(alternateFps!=null){lastFps=alternateFps;fpsOut=alternateOut;}
+                    else fpsOut=fpsOut+"\n[alternate -ohtestfps] "+alternateOut;
+                }
                 if(lastFps!=null)smartFpsText=lastFps;
                 if(smartCurrentText.equals("--")&&smartFpsText.equals("--"))
                     log("SmartPerf probe: "+smartPerfStatus+"; current output="+currentOut+"; fps output="+fpsOut);
-                else log("SmartPerf data: current="+smartCurrentText+" mA; fps="+smartFpsText);
+                else log("SmartPerf data: current="+smartCurrentText+" mA; fps="+smartFpsText+"; "+smartPerfStatus);
             }catch(Exception e){smartPerfStatus="SmartPerf parse error: "+e.getMessage();log(smartPerfStatus);}
             finally{perfBusy.set(false);}
         });
