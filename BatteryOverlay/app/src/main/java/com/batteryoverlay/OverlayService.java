@@ -126,6 +126,15 @@ public class OverlayService extends Service {
         int[] screen=realScreenSize();
         int viewW=Math.max(1,overlay.getMeasuredWidth());
         int viewH=Math.max(1,overlay.getMeasuredHeight());
+        // Migrate the previous percentage position once, preserving its approximate location.
+        if(!p.contains("x_px")||!p.contains("y_px")){
+            int oldX=Math.max(0,Math.min(100,p.getInt("x",50)));
+            int oldY=Math.max(0,Math.min(100,p.getInt("y",50)));
+            p.edit()
+                .putInt("x_px",Math.round((screen[0]+viewW)*oldX/100f)-viewW)
+                .putInt("y_px",Math.round((screen[1]+viewH)*oldY/100f)-viewH)
+                .apply();
+        }
         // Absolute top-left pixel coordinates; negative and off-screen values are supported.
         int x=p.getInt("x_px",0);
         int y=p.getInt("y_px",0);
@@ -221,9 +230,9 @@ public class OverlayService extends Service {
         int state=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1);
         String currentText="--";
         if(current!=Long.MIN_VALUE){
+            // BatteryManager defines positive as charging and negative as discharging.
             long magnitude=Math.abs(current)/1000L;
-            boolean charging=state==BatteryManager.BATTERY_STATUS_CHARGING||state==BatteryManager.BATTERY_STATUS_FULL;
-            currentText=(charging?"+":"-")+magnitude;
+            currentText=(current>0?"+":current<0?"-":"")+magnitude;
         }
         cells[0].setText((cpuSource.equals("app")?"CPU* ":"CPU ")+(cpu<0?"--":cpu+"%"));
         cells[1].setText("RAM "+mem+"%");
