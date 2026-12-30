@@ -18,6 +18,8 @@ public class OverlayService extends Service {
     Runnable tick;
     android.content.SharedPreferences p;
     long lastTotal=-1,lastIdle=-1,lastDiagnostic=0;
+    long lastAppCpuMs=-1,lastAppWallMs=-1;
+    String cpuSource="system",currentSource="unknown";
     BroadcastReceiver receiver;
 
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
@@ -124,11 +126,9 @@ public class OverlayService extends Service {
         int[] screen=realScreenSize();
         int viewW=Math.max(1,overlay.getMeasuredWidth());
         int viewH=Math.max(1,overlay.getMeasuredHeight());
-        int px=Math.max(0,Math.min(100,p.getInt("x",50)));
-        int py=Math.max(0,Math.min(100,p.getInt("y",50)));
-        // 0 = fully beyond left/top; 50 = centered; 100 = fully beyond right/bottom.
-        int x=Math.round((screen[0]+viewW)*px/100f)-viewW;
-        int y=Math.round((screen[1]+viewH)*py/100f)-viewH;
+        // Absolute top-left pixel coordinates; negative and off-screen values are supported.
+        int x=p.getInt("x_px",0);
+        int y=p.getInt("y_px",0);
 
         WindowManager.LayoutParams lp=(WindowManager.LayoutParams)overlay.getLayoutParams();
         lp.width=WindowManager.LayoutParams.WRAP_CONTENT;
@@ -153,15 +153,24 @@ public class OverlayService extends Service {
 
     int readCpu(){
         try(BufferedReader r=new BufferedReader(new FileReader("/proc/stat"))){
-            String s=r.readLine();
-            if(s==null||!s.startsWith("cpu "))throw new IOException("unexpected /proc/stat content");
-            String[] a=s.trim().split("\\s+");
+            String line=r.readLine();
+            if(line==null||!line.startsWith("cpu "))throw new IOException("unexpected /proc/stat content");
+            String[] a=line.trim().split("\\s+");
             long total=0;for(int i=1;i<a.length;i++)total+=Long.parseLong(a[i]);
             long idle=Long.parseLong(a[4])+(a.length>5?Long.parseLong(a[5]):0);
-            if(lastTotal<0){lastTotal=total;lastIdle=idle;return -1;}
-            long dt=total-lastTotal,di=idle-lastIdle;lastTotal=total;lastIdle=idle;
-            return dt>0?(int)Math.max(0,Math.min(100,100*(dt-di)/dt)):-1;
-        }catch(Exception e){log("CPU source /proc/stat failed: "+e.getClass().getSimpleName()+": "+e.getMessage());return -1;}
+            if(lastTotal<0){lastTotal=total;lastIdle=idle;}
+            else {
+                long dt=total-lastTotal,di=idle-lastIdle;lastTotal=total;lastIdle=idle;
+                if(dt>0){cpuSource="system";return (int)Math.max(0,Math.min(100,100*(dt-di)/dt));}
+            }
+        }catch(Exception e){log("CPU total /proc/stat unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage());}
+        long wall=SystemClock.elapsedRealtime(),cpu=Process.getElapsedCpuTime();
+        if(lastAppCpuMs<0){lastAppCpuMs=cpu;lastAppWallMs=wall;return -1;}
+        long dc=cpu-lastAppCpuMs,dw=wall-lastAppWallMs;lastAppCpuMs=cpu;lastAppWallMs=wall;
+        cpuSource="app";
+        if(dw<=0)return -1;
+        int cores=Math.max(1,Runtime.getRuntime().availableProcessors());
+        return (int)Math.max(0,Math.min(100,Math.round(100.0*dc/(dw*cores))));
     }
 
     long readLongFile(String path){
@@ -173,7 +182,10 @@ public class OverlayService extends Service {
 
     long readCurrentMicroamps(BatteryManager bm){
         int apiValue=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-        if(apiValue!=Integer.MIN_VALUE && apiValue!=0)return apiValue;
+        // Android documents MIN_VALUE as unsupported; zero is a valid reading.
+        if(apiValue!=Integer.MIN_VALUE){currentSource="BatteryManager.CURRENT_NOW";return apiValue;}
+        int average=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
+        if(average!=Integer.MIN_VALUE){currentSource="BatteryManager.CURRENT_AVERAGE";return average;}
         String[] candidates={
             "/sys/class/power_supply/battery/current_now",
             "/sys/class/power_supply/Battery/current_now",
@@ -181,16 +193,20 @@ public class OverlayService extends Service {
             "/sys/class/power_supply/battery/current_avg",
             "/sys/class/power_supply/Battery/current_avg"
         };
-        for(String path:candidates){long v=readLongFile(path);if(v!=Long.MIN_VALUE&&v!=0)return v;}
+        for(String path:candidates){long v=readLongFile(path);if(v!=Long.MIN_VALUE){currentSource=path;return v;}}
         File[] supplies=new File("/sys/class/power_supply").listFiles();
         if(supplies!=null)for(File supply:supplies){
             String n=supply.getName().toLowerCase();
-            if(n.contains("battery")||n.equals("bms"))for(String file:new String[]{"current_now","current_avg"}){
-                long v=readLongFile(new File(supply,file).getAbsolutePath());
-                if(v!=Long.MIN_VALUE&&v!=0)return v;
+            if(n.contains("battery")||n.equals("bms")||n.contains("fuel")){
+                for(String file:new String[]{"current_now","current_avg"}){
+                    String path=new File(supply,file).getAbsolutePath();
+                    long v=readLongFile(path);
+                    if(v!=Long.MIN_VALUE){currentSource=path;return v;}
+                }
             }
         }
-        return apiValue==0?0:Long.MIN_VALUE;
+        currentSource="unavailable (API unsupported or sysfs denied/missing)";
+        return Long.MIN_VALUE;
     }
 
     void updateData(){
@@ -209,13 +225,15 @@ public class OverlayService extends Service {
             boolean charging=state==BatteryManager.BATTERY_STATUS_CHARGING||state==BatteryManager.BATTERY_STATUS_FULL;
             currentText=(charging?"+":"-")+magnitude;
         }
-        cells[0].setText("CPU "+(cpu<0?"--":cpu+"%"));
+        cells[0].setText((cpuSource.equals("app")?"CPU* ":"CPU ")+(cpu<0?"--":cpu+"%"));
         cells[1].setText("RAM "+mem+"%");
         cells[2].setText("电流 "+currentText+" mA");
         cells[3].setText("FPS --");
         long now=System.currentTimeMillis();
         if(now-lastDiagnostic>10000){
-            log("sample cpu="+cpu+" mem="+mem+" current_uA="+current+" battery_status="+state+" fps=unavailable; refresh="+interval()+"ms");
+            log("sample cpu="+cpu+" cpu_source="+cpuSource+" mem="+mem+
+                " current_uA="+current+" current_source="+currentSource+
+                " battery_status="+state+" fps=not_available_to_unprivileged_android_app; refresh="+interval()+"ms");
             lastDiagnostic=now;
         }
     }
