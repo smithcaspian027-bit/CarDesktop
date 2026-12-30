@@ -173,7 +173,7 @@ public class OverlayService extends Service {
                 if(dt>0){cpuSource="system";return (int)Math.max(0,Math.min(100,100*(dt-di)/dt));}
             }
         }catch(Exception e){log("CPU total /proc/stat unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage());}
-        long wall=SystemClock.elapsedRealtime(),cpu=Process.getElapsedCpuTime();
+        long wall=SystemClock.elapsedRealtime(),cpu=android.os.Process.getElapsedCpuTime();
         if(lastAppCpuMs<0){lastAppCpuMs=cpu;lastAppWallMs=wall;return -1;}
         long dc=cpu-lastAppCpuMs,dw=wall-lastAppWallMs;lastAppCpuMs=cpu;lastAppWallMs=wall;
         cpuSource="app";
