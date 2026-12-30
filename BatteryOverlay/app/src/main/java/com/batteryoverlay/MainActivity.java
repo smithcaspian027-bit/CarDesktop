@@ -23,11 +23,12 @@ public class MainActivity extends Activity {
         button("开启悬浮窗 / Start overlay",()->{if(!Settings.canDrawOverlays(this)){toast("请先授予悬浮窗权限");return;}startService(new Intent(this,OverlayService.class));toast("已请求启动悬浮窗");});
         button("关闭悬浮窗 / Stop overlay",()->stopService(new Intent(this,OverlayService.class)));
         button("锁定/解锁点击穿透 / Toggle click-through lock",()->{p.edit().putBoolean("locked",!p.getBoolean("locked",false)).apply();sendUpdate();});
-        button("复位位置 / Reset position",()->{p.edit().putInt("x",50).putInt("y",50).apply();sendUpdate();});
+        button("复位位置 / Reset position",()->{p.edit().putInt("x_px",0).putInt("y_px",0).apply();sendUpdate();});
         button("切换数据排列顺序 / Cycle data order",()->{p.edit().putInt("order",(p.getInt("order",0)+1)%24).apply();sendUpdate();});
         section("悬浮窗外观 / Appearance");
         seek("大小 / Size","size",30,150,100,"%"); seek("透明度 / Opacity","alpha",20,100,95,"%");
-        seek("X 轴 / X position（0=超出左侧，100=超出右侧）","x",0,100,50,"%"); seek("Y 轴 / Y position（0=超出顶部，100=超出底部）","y",0,100,50,"%");
+        pixelSeek("X 轴 / X position（像素；负数=向左超出，0=左边缘）","x_px",true);
+        pixelSeek("Y 轴 / Y position（像素；负数=向上超出，0=顶部边缘）","y_px",false);
         section("底色 / Background");
         String[] names={"深灰 / Dark","黑色 / Black","蓝色 / Blue","绿色 / Green","紫色 / Purple","自定义 / Custom HSV"};
         int[] colors={0xff20242b,Color.BLACK,0xff173b66,0xff174b38,0xff49305e,0xff20242b};
@@ -49,6 +50,24 @@ public class MainActivity extends Activity {
     void section(String s){TextView t=text(s);t.setTextSize(18);t.setBackgroundColor(0xffeeeeee);root.addView(t);}
     void button(String s,Runnable r){Button b=new Button(this);b.setText(s);root.addView(b);b.setOnClickListener(v->r.run());}
     void seek(String label,String key,int min,int max,int def,String suffix){TextView t=text(label+"："+p.getInt(key,def)+suffix);root.addView(t);SeekBar bar=new SeekBar(this);bar.setMax(max-min);bar.setProgress(p.getInt(key,def)-min);root.addView(bar);bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int n,boolean u){int val=n+min;t.setText(label+"："+val+suffix);if(u){p.edit().putInt(key,val).apply();sendUpdate();}}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});}
+    void pixelSeek(String label,String key,boolean horizontal){
+        android.util.DisplayMetrics dm=new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        final int extent=horizontal?dm.widthPixels:dm.heightPixels;
+        final int min=-extent,max=extent;
+        int value=p.getInt(key,0);
+        TextView t=text(label+"："+value+" px");root.addView(t);
+        SeekBar bar=new SeekBar(this);bar.setMax(max-min);
+        bar.setProgress(Math.max(0,Math.min(max-min,value-min)));root.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int n,boolean user){
+                int px=n+min;t.setText(label+"："+px+" px");
+                if(user){p.edit().putInt(key,px).apply();sendUpdate();}
+            }
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+        });
+    }
     void sendUpdate(){sendBroadcast(new Intent("com.batteryoverlay.UPDATE"));}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     @Override protected void onResume(){super.onResume();if(status!=null)status.setText("悬浮权限："+(Settings.canDrawOverlays(this)?"已授权":"未授权"));}
