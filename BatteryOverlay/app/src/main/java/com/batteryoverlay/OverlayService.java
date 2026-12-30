@@ -9,6 +9,8 @@ import android.view.*;
 import android.widget.*;
 import android.util.DisplayMetrics;
 import java.io.*;
+import java.util.concurrent.*;
+import java.util.regex.*;
 
 public class OverlayService extends Service {
     WindowManager wm;
@@ -20,6 +22,10 @@ public class OverlayService extends Service {
     long lastTotal=-1,lastIdle=-1,lastDiagnostic=0;
     long lastAppCpuMs=-1,lastAppWallMs=-1;
     String cpuSource="system",currentSource="unknown";
+    ExecutorService perfExecutor=Executors.newSingleThreadExecutor();
+    java.util.concurrent.atomic.AtomicBoolean perfBusy=new java.util.concurrent.atomic.AtomicBoolean(false);
+    volatile String smartCurrentText="--",smartFpsText="--",smartPerfStatus="not tested";
+    long lastSmartPerfAttempt=0;
     BroadcastReceiver receiver;
 
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
@@ -58,13 +64,13 @@ public class OverlayService extends Service {
         overlay.setClipChildren(false);
         overlay.setClipToPadding(false);
         cells=new TextView[4];
-        String[] labels={"CPU --","RAM --","电流 -- mA","FPS --"};
+        String[] labels={"CPU --","RAM --","mA --","FPS --"};
         for(int i=0;i<4;i++){
             TextView t=new TextView(this);
             t.setText(labels[i]);t.setTextColor(Color.WHITE);t.setTextSize(12f);
             t.setIncludeFontPadding(false);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(3),dp(2),dp(3),dp(2));
+            t.setPadding(dp(1),dp(1),dp(1),dp(1));
             cells[i]=t;
         }
         rebuildOrder();
@@ -107,9 +113,9 @@ public class OverlayService extends Service {
             // Change real text/padding dimensions. Do not use View scaleX/scaleY:
             // transforms leave the WindowManager's measured bounds unchanged and
             // cause the size slider to behave backwards and the position to drift.
-            cell.setTextSize(12f*size);
-            int horizontal=Math.max(1,Math.round(3f*size));
-            int vertical=Math.max(1,Math.round(2f*size));
+            cell.setTextSize(10f*size);
+            int horizontal=Math.max(0,Math.round(1f*size));
+            int vertical=Math.max(0,Math.round(1f*size));
             cell.setPadding(dp(horizontal),dp(vertical),dp(horizontal),dp(vertical));
             GradientDrawable chip=new GradientDrawable();
             chip.setColor(color);
@@ -117,7 +123,7 @@ public class OverlayService extends Service {
             cell.setBackground(chip);
             cell.setAlpha(alpha/100f);
             LinearLayout.LayoutParams child=(LinearLayout.LayoutParams)cell.getLayoutParams();
-            if(child!=null){child.leftMargin=dp(size);child.rightMargin=dp(size);cell.setLayoutParams(child);}
+            if(child!=null){child.leftMargin=1;child.rightMargin=1;cell.setLayoutParams(child);}
         }
 
         // Measure the actual, untransformed window after applying the selected size.
@@ -135,9 +141,14 @@ public class OverlayService extends Service {
                 .putInt("y_px",Math.round((screen[1]+viewH)*oldY/100f)-viewH)
                 .apply();
         }
-        // Absolute top-left pixel coordinates; negative and off-screen values are supported.
-        int x=p.getInt("x_px",0);
-        int y=p.getInt("y_px",0);
+        // Keep the complete overlay inside the real screen bounds.
+        int maxX=Math.max(0,screen[0]-viewW);
+        int maxY=Math.max(0,screen[1]-viewH);
+        int x=Math.max(0,Math.min(maxX,p.getInt("x_px",0)));
+        int y=Math.max(0,Math.min(maxY,p.getInt("y_px",0)));
+        p.edit().putInt("x_px",x).putInt("y_px",y)
+            .putInt("overlay_width_px",viewW).putInt("overlay_height_px",viewH)
+            .putInt("screen_width_px",screen[0]).putInt("screen_height_px",screen[1]).apply();
 
         WindowManager.LayoutParams lp=(WindowManager.LayoutParams)overlay.getLayoutParams();
         lp.width=WindowManager.LayoutParams.WRAP_CONTENT;
@@ -155,7 +166,7 @@ public class OverlayService extends Service {
         overlay.removeAllViews();
         for(int i=0;i<4;i++){
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
-            lp.leftMargin=dp(1);lp.rightMargin=dp(1);
+            lp.leftMargin=1;lp.rightMargin=1;
             overlay.addView(cells[order[i]],lp);
         }
     }
@@ -218,7 +229,56 @@ public class OverlayService extends Service {
         return Long.MIN_VALUE;
     }
 
+    String runSmartPerf(String... args){
+        File out=null;
+        try{
+            out=File.createTempFile("spmon",".txt",getCacheDir());
+            ProcessBuilder pb=new ProcessBuilder(args);
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(out);
+            Process proc=pb.start();
+            boolean done=proc.waitFor(1800,TimeUnit.MILLISECONDS);
+            if(!done){proc.destroyForcibly();smartPerfStatus="SP_daemon timeout";return "";}
+            StringBuilder b=new StringBuilder();
+            try(BufferedReader r=new BufferedReader(new FileReader(out))){
+                String line;while((line=r.readLine())!=null&&b.length()<12000)b.append(line).append('\n');
+            }
+            String result=b.toString();
+            if(result.trim().isEmpty())smartPerfStatus="SP_daemon returned no output (exit "+proc.exitValue()+")";
+            else smartPerfStatus="SP_daemon output received";
+            return result;
+        }catch(Exception e){
+            smartPerfStatus="SP_daemon unavailable: "+e.getClass().getSimpleName()+": "+e.getMessage();
+            return "";
+        }finally{if(out!=null)try{out.delete();}catch(Exception ignored){}}
+    }
+
+    void sampleSmartPerf(){
+        long now=SystemClock.elapsedRealtime();
+        if(now-lastSmartPerfAttempt<Math.max(2500,interval()*2)||!perfBusy.compareAndSet(false,true))return;
+        lastSmartPerfAttempt=now;
+        perfExecutor.execute(()->{
+            try{
+                String currentOut=runSmartPerf("SP_daemon","-N","1","-p");
+                Matcher cm=Pattern.compile("currentNow\\s*[:=]\\s*(-?\\d+)",Pattern.CASE_INSENSITIVE).matcher(currentOut);
+                if(cm.find()){
+                    long ma=Long.parseLong(cm.group(1));
+                    smartCurrentText=(ma>0?"+":"")+ma;
+                    currentSource="SmartPerf SP_daemon";
+                }
+                String fpsOut=runSmartPerf("SP_daemon","-N","1","-PKG",getPackageName(),"-f");
+                Matcher fm=Pattern.compile("(?:^|\\s)fps\\s*[:=]\\s*(\\d+(?:\\.\\d+)?)",Pattern.CASE_INSENSITIVE|Pattern.MULTILINE).matcher(fpsOut);
+                if(fm.find())smartFpsText=fm.group(1);
+                if(smartCurrentText.equals("--")&&smartFpsText.equals("--"))
+                    log("SmartPerf probe: "+smartPerfStatus+"; current output="+currentOut+"; fps output="+fpsOut);
+                else log("SmartPerf data: current="+smartCurrentText+" mA; fps="+smartFpsText);
+            }catch(Exception e){smartPerfStatus="SmartPerf parse error: "+e.getMessage();log(smartPerfStatus);}
+            finally{perfBusy.set(false);}
+        });
+    }
+
     void updateData(){
+        sampleSmartPerf();
         int cpu=readCpu();
         ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();
         ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
@@ -234,15 +294,16 @@ public class OverlayService extends Service {
             long magnitude=Math.abs(current)/1000L;
             currentText=(current>0?"+":current<0?"-":"")+magnitude;
         }
-        cells[0].setText((cpuSource.equals("app")?"CPU* ":"CPU ")+(cpu<0?"--":cpu+"%"));
+        cells[0].setText("CPU "+(cpu<0?"--":cpu+"%"));
         cells[1].setText("RAM "+mem+"%");
-        cells[2].setText("电流 "+currentText+" mA");
-        cells[3].setText("FPS --");
+        String shownCurrent=!smartCurrentText.equals("--")?smartCurrentText:currentText;
+        cells[2].setText("mA "+shownCurrent);
+        cells[3].setText("FPS "+smartFpsText);
         long now=System.currentTimeMillis();
         if(now-lastDiagnostic>10000){
             log("sample cpu="+cpu+" cpu_source="+cpuSource+" mem="+mem+
                 " current_uA="+current+" current_source="+currentSource+
-                " battery_status="+state+" fps=not_available_to_unprivileged_android_app; refresh="+interval()+"ms");
+                " battery_status="+state+" fps="+smartFpsText+" smartperf_status="+smartPerfStatus+"; refresh="+interval()+"ms");
             lastDiagnostic=now;
         }
     }
@@ -257,6 +318,7 @@ public class OverlayService extends Service {
     @Override public int onStartCommand(Intent i,int f,int id){return START_STICKY;}
     @Override public void onDestroy(){
         h.removeCallbacksAndMessages(null);
+        try{perfExecutor.shutdownNow();}catch(Exception ignored){}
         try{unregisterReceiver(receiver);}catch(Exception ignored){}
         if(overlay!=null)try{wm.removeView(overlay);}catch(Exception ignored){}
         super.onDestroy();
