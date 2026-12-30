@@ -27,8 +27,8 @@ public class MainActivity extends Activity {
         button("切换数据排列顺序 / Cycle data order",()->{p.edit().putInt("order",(p.getInt("order",0)+1)%24).apply();sendUpdate();});
         section("悬浮窗外观 / Appearance");
         seek("大小 / Size","size",30,150,100,"%"); seek("透明度 / Opacity","alpha",20,100,95,"%");
-        pixelSeek("X 轴 / X position（像素；负数=向左超出，0=左边缘）","x_px",true);
-        pixelSeek("Y 轴 / Y position（像素；负数=向上超出，0=顶部边缘）","y_px",false);
+        pixelSeek("X 轴 / X position（像素；0=左边缘）","x_px",true);
+        pixelSeek("Y 轴 / Y position（像素；0=顶部边缘）","y_px",false);
         section("底色 / Background");
         String[] names={"深灰 / Dark","黑色 / Black","蓝色 / Blue","绿色 / Green","紫色 / Purple","自定义 / Custom HSV"};
         int[] colors={0xff20242b,Color.BLACK,0xff173b66,0xff174b38,0xff49305e,0xff20242b};
@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
         button("查看并复制日志 / View & copy logs",()->{String saved=p.getString("logs","");final String logText=saved.isEmpty()?"暂无日志 / No logs yet":saved;new AlertDialog.Builder(this).setTitle("运行日志 / Logs").setMessage(logText).setPositiveButton("复制 / Copy",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BatteryOverlay logs",logText));toast("已复制");}).setNegativeButton("关闭",null).show();});
         button("刷新日志 / Refresh logs",()->{status.setText("悬浮权限："+(Settings.canDrawOverlays(this)?"已授权":"未授权")+" · 日志已刷新");});
         button("清空日志 / Clear logs",()->p.edit().putString("logs","").apply());
-        root.addView(text("说明：FPS 需要系统帧时间权限；本版本不会用屏幕刷新率冒充 FPS。CPU/电流会尝试多种读取路径，具体结果请查看日志。/ FPS requires a permitted system frame-timing source; display refresh rate is not reported as FPS."));
+        root.addView(text("说明：优先尝试鸿蒙 SmartPerf SP_daemon 读取电流和 FPS；若系统未开放该命令或权限不足，日志会记录原因。不会用屏幕刷新率冒充 FPS。/ Probes Huawei SmartPerf; unavailable access is logged."));
         setContentView(sc);
     }
     void section(String s){TextView t=text(s);t.setTextSize(18);t.setBackgroundColor(0xffeeeeee);root.addView(t);}
@@ -54,10 +54,11 @@ public class MainActivity extends Activity {
         android.util.DisplayMetrics dm=new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         final int extent=horizontal?dm.widthPixels:dm.heightPixels;
-        final int min=-extent,max=extent;
+        int overlayExtent=p.getInt(horizontal?"overlay_width_px":"overlay_height_px",1);
+        final int min=0,max=Math.max(0,extent-overlayExtent);
         String oldKey=horizontal?"x":"y";
-        int fallback=Math.round((p.getInt(oldKey,50)/100f-0.5f)*extent);
-        int value=p.getInt(key,fallback);
+        int fallback=Math.max(0,Math.min(max,Math.round((p.getInt(oldKey,0)/100f)*max)));
+        int value=Math.max(min,Math.min(max,p.getInt(key,fallback)));
         TextView t=text(label+"："+value+" px");root.addView(t);
         SeekBar bar=new SeekBar(this);bar.setMax(max-min);
         bar.setProgress(Math.max(0,Math.min(max-min,value-min)));root.addView(bar);
