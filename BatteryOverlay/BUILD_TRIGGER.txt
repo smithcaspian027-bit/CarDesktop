@@ -1,0 +1,1 @@
+BatteryOverlay 1.4.0 rebuild trigger after compile fix.
