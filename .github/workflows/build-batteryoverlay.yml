@@ -1,4 +1,5 @@
 name: Build BatteryOverlay APK / 构建电流悬浮窗 APK
+# Rebuild after SmartPerf integration fix
 on:
   workflow_dispatch:
   push:
